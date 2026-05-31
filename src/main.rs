@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
-    name = "pytorch-trace-sql",
+    name = "kork",
     about = "Convert PyTorch / Kineto JSON traces to Parquet and query them with SQL"
 )]
 struct Cli {
@@ -34,6 +34,9 @@ enum Command {
         parquet: PathBuf,
         /// SQL query, e.g. "SELECT name, dur FROM events WHERE cat='kernel'"
         sql: String,
+        /// SQL engine to use. `duckdb` shells out to the `duckdb` CLI.
+        #[arg(long, value_enum, default_value_t = sql::Engine::Datafusion)]
+        engine: sql::Engine,
     },
     /// Print the events table schema.
     Schema,
@@ -52,8 +55,8 @@ async fn main() -> Result<()> {
                 report.rows
             );
         }
-        Command::Query { parquet, sql } => {
-            sql::run_query(&parquet, &sql).await?;
+        Command::Query { parquet, sql, engine } => {
+            sql::run_query(engine, &parquet, &sql).await?;
         }
         Command::Schema => {
             let schema = schema::trace_schema();
