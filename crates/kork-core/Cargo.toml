@@ -1,0 +1,18 @@
+[package]
+name = "kork-core"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["zstd"]
+# ZSTD parquet support pulls in a C build; the wasm crate can disable it if the
+# wasm32 C toolchain is unavailable (new files then fall back to SNAPPY).
+zstd = ["parquet/zstd"]
+
+[dependencies]
+anyhow = { workspace = true }
+arrow = { workspace = true }
+bytes = { workspace = true }
+parquet = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

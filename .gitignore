@@ -1,1 +1,6 @@
 target/
+web/node_modules/
+web/src/wasm-pkg/
+web/dist/
+kontrast.db
+.DS_Store

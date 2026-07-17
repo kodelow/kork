@@ -1,0 +1,16 @@
+[package]
+name = "kork"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "kork"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+datafusion = "44"
+kork-core = { path = "../kork-core" }
+serde_json = { workspace = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

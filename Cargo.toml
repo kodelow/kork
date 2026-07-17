@@ -1,18 +1,14 @@
-[package]
-name = "kork"
-version = "0.1.0"
-edition = "2021"
+[workspace]
+resolver = "2"
+members = ["crates/kork-core", "crates/kork", "crates/kork-wasm"]
 
-[[bin]]
-name = "kork"
-path = "src/main.rs"
-
-[dependencies]
+[workspace.dependencies]
 anyhow = "1"
-clap = { version = "4", features = ["derive"] }
-datafusion = "44"
-serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+arrow = { version = "53", default-features = false }
+bytes = "1"
+parquet = { version = "53", default-features = false, features = ["arrow", "snap"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
 
 [profile.release]
 lto = "thin"
