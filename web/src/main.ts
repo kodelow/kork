@@ -450,7 +450,12 @@ function toast(msg: string): void {
 
 async function fetchInto(app: App, name: string, target: 'a' | 'b'): Promise<void> {
   try {
-    const res = await fetch(`/${encodeURIComponent(name)}`);
+    // Resolve against the deploy base so ?trace= works under a subpath
+    // (e.g. kodelow.com/kork/); absolute URLs pass through for remote traces.
+    const url = /^https?:\/\//.test(name)
+      ? name
+      : `${import.meta.env.BASE_URL}${encodeURIComponent(name)}`;
+    const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const buf = await res.arrayBuffer();
     // Pane targeting: A first, then B via the app's default placement.

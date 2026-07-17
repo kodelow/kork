@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:site": "pnpm run build:wasm:release && tsc --noEmit && vite build --base /kork/",
     "preview": "vite preview",
     "build:wasm": "wasm-pack build ../crates/kork-wasm --target web --dev --out-dir ../../web/src/wasm-pkg",
     "build:wasm:release": "wasm-pack build ../crates/kork-wasm --target web --release --out-dir ../../web/src/wasm-pkg"
