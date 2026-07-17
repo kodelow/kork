@@ -1,0 +1,73 @@
+name: Deploy viewer
+
+# Builds the static viewer (release wasm, --base /kork/) and:
+#   1. uploads web/dist as a plain artifact — download it and copy into any
+#      static host (e.g. the kodelow.com Astro repo's public/kork/, or a
+#      Cloudflare Pages / Netlify project for kork.kodelow.com with base "/")
+#   2. publishes to GitHub Pages (repo must be named `kork` for the /kork/
+#      base to match https://<user>.github.io/kork/; enable Pages with
+#      "GitHub Actions" as the source in repo settings)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'crates/**'
+      - 'examples/sdpa_eager.json'
+      - '.github/workflows/deploy.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+      - name: Build site (release wasm, base /kork/)
+        run: pnpm run build:site
+        working-directory: web
+      - name: Bundle demo trace (?trace=sdpa_eager.json)
+        run: cp examples/sdpa_eager.json web/dist/
+      - name: Upload dist for external hosting
+        uses: actions/upload-artifact@v4
+        with:
+          name: kork-viewer-dist
+          path: web/dist
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
