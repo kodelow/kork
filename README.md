@@ -1,8 +1,15 @@
 # kork
 
-Convert PyTorch / Kineto JSON traces into Parquet and query them with SQL.
+Convert PyTorch / Kineto JSON traces into Parquet and query them with SQL — plus a browser-based trace viewer with a vertical timeline.
 
 PyTorch's profiler writes Chrome-trace JSON that's great for the timeline UI but awkward for ad-hoc analysis. `kork` flattens those traces into one columnar table you can query with either DataFusion (built-in, pure Rust) or DuckDB (richer SQL dialect, requires the `duckdb` CLI).
+
+The repo is a Cargo workspace:
+
+- `crates/kork-core` — wasm-safe core: Kineto JSON parsing, Parquet read/write, the in-memory viewer model (lanes, depth nesting, LOD queries, correlation flows)
+- `crates/kork` — the CLI (`kork convert` / `query` / `schema`)
+- `crates/kork-wasm` — wasm-bindgen bindings over the core for the browser
+- `web/` — the trace viewer (Vite + TypeScript + WebGL2)
 
 ## Build
 
@@ -10,6 +17,45 @@ PyTorch's profiler writes Chrome-trace JSON that's great for the timeline UI but
 cargo build --release
 # binary: ./target/release/kork
 ```
+
+## Web viewer
+
+A dense, log-like trace viewer — not a timeline. **Y is the execution sequence**: one compact row per step (leaf CPU ops, CUDA runtime calls, GPU kernels, in start order; container spans like `ProfilerStep#N` are folded away). **X is that step's duration** on a capped scale: bars are left-aligned at 0 so durations compare directly; the cap defaults to a nice-rounded p95 of step durations, and any bar longer than the cap is "cut" with a comic-strip break mark (⌇) plus its true total time printed after it. A thin grey segment trailing each bar shows the wait: for kernels the launch→start queue delay (via the CUPTI correlation id), for everything else the idle gap since the previous step — so a kernel that sat 2 ms in the queue reads as `▬▬ 131 µs (+2.0 ms wait)` at a glance.
+
+The view is shaped by three toolbar controls:
+
+- **sort** — `sequence` (execution order, with **section bands** from the trace's container annotations: `ProfilerStep#N`, NVTX/`record_function` ranges, vLLM engine steps — GPU kernels inherit their launch's section), `duration` (heaviest first), or `wait` (longest queue delay first)
+- **group repeats** — collapses consecutive same-name runs into one row (`aten::as_strided ×7  Σ 4.4 µs`)
+- **x-cap** — the duration cap (also shift+wheel)
+
+**A/B comparison**: drop a second trace (or `?trace=a.json&b=b.json`) to get two panes side by side sharing the same cap, sort, grouping, and row height — bars are directly comparable across panes. Scroll is independent; search highlights hits in both panes and navigates within the focused one.
+
+## Perfetto as an alternative frontend
+
+kork can act as the backend for [Perfetto UI](https://ui.perfetto.dev): `kork-core` synthesizes a Perfetto protobuf trace directly from its model (a hand-rolled TrackEvent encoder — no protobuf dependency, wasm-safe), so Perfetto renders exactly what kork parsed. This works for kork Parquet files Perfetto can't read, and includes kork's derived analysis as extra tracks: each GPU stream gets a **`… · queue (kork)`** track whose slices span launch→start (the CUPTI-correlation queue delay), and launch↔kernel pairs are linked as Perfetto flows.
+
+- **From the web viewer**: the `⧉ perfetto` button opens ui.perfetto.dev in a new tab and hands over the focused pane's trace via the postMessage deep link.
+- **From the CLI**: `kork perfetto trace.json -o out.pftrace` (also accepts kork Parquet; multiple inputs merge into one trace), then open the file in ui.perfetto.dev.
+
+**Consistency**: `scripts/check_perfetto_consistency.sh trace.json` loads the same trace through kork's synthesizer and through Perfetto's native Chrome-JSON importer (using Perfetto's own `trace_processor`, downloaded on first run) and diffs every slice — (name, ts, dur) must match at nanosecond resolution. On the bundled examples: 188/188 and 110/110 slices exact. Known intentional deltas, excluded from the check: kork's extra `queue: …` slices, and depth attribution of GPU kernels (kork keeps kernels and `gpu_user_annotation` spans on separate tracks; the native import nests them on one thread).
+
+```sh
+# one-time setup
+rustup target add wasm32-unknown-unknown
+cargo install wasm-pack        # or the installer script from rustwasm.github.io/wasm-pack
+cd web && pnpm install
+
+# dev loop
+pnpm build:wasm                # compiles crates/kork-wasm into web/src/wasm-pkg
+pnpm dev                       # then open http://localhost:5173/?trace=sdpa_eager.json
+
+# production bundle (release wasm, ~1.1 MB gzipped)
+pnpm build:wasm:release && pnpm build   # output in web/dist
+```
+
+Load traces by drag-and-drop: either a raw Kineto/Chrome-trace `.json` (converted in-browser by the same Rust code as the CLI) or a kork-produced `.parquet` (ZSTD supported). In dev, files in `examples/` are served at `/`, so `?trace=<name>` autoloads them.
+
+Controls: wheel / drag = scroll through steps · ctrl+wheel = row density · shift+wheel or the **x-cap** field = change the duration cap · hover = tooltip (duration + wait) · click = details panel (shapes, dtypes, launch geometry, full args); selecting a kernel or launch draws a connector in the gutter to its correlation partner · search box = highlight + jump between hits, with a hit minimap along the right edge.
 
 ## Usage
 
@@ -142,7 +188,9 @@ ORDER BY source_file, ts;
 
 ## Notes & limitations
 
-- Whole file is loaded into memory. Fine for the ~MB traces seen here; would need streaming for GB-scale Kineto dumps.
+- Parsing streams `traceEvents` directly into Arrow builders (no JSON DOM); peak memory is roughly input size + the columnar output (~3× input), for both the CLI and the wasm viewer. On a 150 MB trace: ~1 s / ~430 MB natively.
 - `ts` / `dur` are in **microseconds** even though the trace file declares `displayTimeUnit: "ms"` — that field controls the timeline UI, not the on-disk units.
 - DataFusion 44 doesn't parse `agg() FILTER (WHERE …)` — use `CASE WHEN` or switch to `--engine duckdb`.
 - Output uses ZSTD-compressed Parquet (~6× smaller than the source JSON in the examples).
+- The web viewer holds the trace in wasm memory at ~3.5× the JSON size (streaming parse + columnar model). 150 MB traces load in ~1.4 s in-browser; for repeated sessions with big traces, convert to Parquet once — ~30× smaller files and ~2× faster loads.
+- If the wasm build ever fails on the ZSTD C code, build `kork-core` with `--no-default-features` for wasm (Parquet falls back to SNAPPY for newly written files).
