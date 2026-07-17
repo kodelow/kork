@@ -43,6 +43,8 @@ export class Overlay {
     hovered: number,
     partnerRow: number,
     searchRows: Uint32Array<ArrayBufferLike>,
+    alignStatus: Uint8Array | null,
+    accent: string,
   ): void {
     const ctx = this.ctx;
     const dpr = window.devicePixelRatio || 1;
@@ -50,7 +52,7 @@ export class Overlay {
     ctx.clearRect(0, 0, vp.width, vp.height);
     if (!model || !frame) return;
 
-    this.drawRowChrome(model, vp, frame, selected, hovered);
+    this.drawRowChrome(model, vp, frame, selected, hovered, alignStatus, accent);
     this.drawPartnerLink(vp, frame, selected, partnerRow);
     this.drawHeader(vp, frame.barAreaW);
     this.drawSearchMinimap(vp, searchRows);
@@ -62,6 +64,8 @@ export class Overlay {
     frame: FrameRows,
     selected: number,
     hovered: number,
+    alignStatus: Uint8Array | null,
+    accent: string,
   ): void {
     const ctx = this.ctx;
     ctx.save();
@@ -104,6 +108,15 @@ export class Overlay {
       if (r.row === selected || r.row === hovered) {
         ctx.fillStyle = r.row === selected ? 'rgba(77,163,255,0.12)' : 'rgba(255,255,255,0.05)';
         ctx.fillRect(0, r.y - 2, vp.width, r.h + 4);
+      }
+
+      // A/B diff marker: rows with no counterpart in the other pane.
+      if (alignStatus && alignStatus[r.row] === 2) {
+        ctx.fillStyle = accent;
+        ctx.fillRect(0, r.y - 1, 4, r.h + 2);
+        ctx.globalAlpha = 0.07;
+        ctx.fillRect(4, r.y - 1, vp.width - 4, r.h + 2);
+        ctx.globalAlpha = 1;
       }
 
       // Kind chip + name (with ×N for groups) in the gutter.

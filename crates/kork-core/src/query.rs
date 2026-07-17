@@ -146,6 +146,42 @@ pub fn step_duration_stats(trace: &Trace) -> [f64; 4] {
     [pick(0.50), pick(0.95), pick(0.99), durs[durs.len() - 1]]
 }
 
+/// Per-name aggregate over steps: [{name, count, total, mean, p95, wait}],
+/// sorted by total duration descending. Powers the stats panel.
+pub fn aggregate_steps(trace: &Trace) -> Value {
+    use std::collections::HashMap;
+    let mut groups: HashMap<u32, (Vec<f64>, f64)> = HashMap::new();
+    for s in 0..trace.steps.len() {
+        let e = trace.steps.event[s] as usize;
+        let g = groups.entry(trace.name_id[e]).or_default();
+        g.0.push(trace.dur[e]);
+        g.1 += trace.steps.wait[s];
+    }
+    let mut rows: Vec<Value> = groups
+        .into_iter()
+        .map(|(name_id, (mut durs, wait))| {
+            durs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let total: f64 = durs.iter().sum();
+            let p95 = durs[((durs.len() - 1) as f64 * 0.95) as usize];
+            serde_json::json!({
+                "name": trace.names.get(name_id),
+                "count": durs.len(),
+                "total": total,
+                "mean": total / durs.len() as f64,
+                "p95": p95,
+                "wait": wait,
+            })
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b["total"]
+            .as_f64()
+            .partial_cmp(&a["total"].as_f64())
+            .unwrap()
+    });
+    Value::Array(rows)
+}
+
 /// Case-insensitive substring search over event names; results sorted by ts.
 pub fn search(trace: &Trace, needle: &str) -> Vec<u32> {
     if needle.is_empty() {

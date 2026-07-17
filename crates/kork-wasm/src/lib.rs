@@ -1,9 +1,9 @@
 use bytes::Bytes;
-use js_sys::{Float64Array, Uint32Array};
+use js_sys::{Float64Array, Int32Array, Uint32Array};
 use wasm_bindgen::prelude::*;
 
-use kork_core::model::{LaneKind, LayoutMode, Trace};
-use kork_core::query::{self, QuadOut};
+use kork_core::model::Trace;
+use kork_core::query;
 use kork_core::view::{build_rows, RowView, SortMode};
 use kork_core::{parse_kineto, parquet_io};
 
@@ -19,7 +19,6 @@ fn err(e: anyhow::Error) -> JsError {
 #[wasm_bindgen]
 pub struct TraceHandle {
     trace: Trace,
-    out: QuadOut,
     view: RowView,
 }
 
@@ -30,7 +29,7 @@ impl TraceHandle {
         let batch = parse_kineto(bytes, source).map_err(err)?;
         let trace = Trace::from_batches(vec![batch]).map_err(err)?;
         let view = build_rows(&trace, SortMode::Sequence, false);
-        Ok(TraceHandle { trace, out: QuadOut::default(), view })
+        Ok(TraceHandle { trace, view })
     }
 
     #[wasm_bindgen(js_name = fromParquet)]
@@ -38,7 +37,7 @@ impl TraceHandle {
         let batches = parquet_io::read_parquet(Bytes::from(bytes)).map_err(err)?;
         let trace = Trace::from_batches(batches).map_err(err)?;
         let view = build_rows(&trace, SortMode::Sequence, false);
-        Ok(TraceHandle { trace, out: QuadOut::default(), view })
+        Ok(TraceHandle { trace, view })
     }
 
     /// Absolute epoch offset (µs). All other times are relative to this.
@@ -56,63 +55,9 @@ impl TraceHandle {
         self.trace.num_spans() as u32
     }
 
-    /// Lane metadata: [{id, label, kind, maxDepth, eventCount, totalDur}].
-    #[wasm_bindgen(js_name = lanesJson)]
-    pub fn lanes_json(&self) -> String {
-        let lanes: Vec<serde_json::Value> = self
-            .trace
-            .lanes
-            .iter()
-            .map(|l| {
-                let kind = match l.kind {
-                    LaneKind::CpuThread { .. } => "cpu",
-                    LaneKind::GpuStream { .. } => "gpu",
-                    LaneKind::Name { .. } => "name",
-                };
-                serde_json::json!({
-                    "id": l.id,
-                    "label": l.label,
-                    "kind": kind,
-                    "maxDepth": l.max_depth,
-                    "eventCount": l.event_range.end - l.event_range.start,
-                    "totalDur": l.total_dur,
-                })
-            })
-            .collect();
-        serde_json::Value::Array(lanes).to_string()
-    }
-
-    /// Interned name table; index by the name_id slot of quadMeta.
+    /// Interned name table; index by the name_id slot of rowSliceMeta.
     pub fn names(&self) -> Vec<String> {
         self.trace.names.iter().map(str::to_string).collect()
-    }
-
-    /// 0 = ByTrack, 1 = ByName. Lane ids and event indices change; the UI
-    /// must refetch lanesJson and drop cached selections after this.
-    #[wasm_bindgen(js_name = setLayoutMode)]
-    pub fn set_layout_mode(&mut self, mode: u32) -> Result<(), JsError> {
-        let mode = if mode == 1 { LayoutMode::ByName } else { LayoutMode::ByTrack };
-        self.trace.set_layout_mode(mode).map_err(err)
-    }
-
-    /// Fill the internal quad buffer for [t_min, t_max]; returns quad count.
-    /// Read the result via quadTimes()/quadMeta().
-    pub fn query(&mut self, t_min: f64, t_max: f64, min_dur: f64) -> u32 {
-        query::query_visible(&self.trace, t_min, t_max, min_dur, &mut self.out);
-        self.out.len() as u32
-    }
-
-    /// [ts, dur] per quad (relative µs). Copied out of wasm memory.
-    #[wasm_bindgen(js_name = quadTimes)]
-    pub fn quad_times(&self) -> Float64Array {
-        Float64Array::from(&self.out.times[..])
-    }
-
-    /// [lane, depth, nameIdOrCount, eventIdx] per quad; eventIdx 0xFFFFFFFF
-    /// marks a merged block whose third slot is the merged event count.
-    #[wasm_bindgen(js_name = quadMeta)]
-    pub fn quad_meta(&self) -> Uint32Array {
-        Uint32Array::from(&self.out.meta[..])
     }
 
     // ---- execution-step view ----
@@ -120,37 +65,6 @@ impl TraceHandle {
     #[wasm_bindgen(js_name = stepCount)]
     pub fn step_count(&self) -> u32 {
         self.trace.steps.len() as u32
-    }
-
-    /// [ts, dur, wait] per step for steps [start, start+count).
-    #[wasm_bindgen(js_name = stepSliceTimes)]
-    pub fn step_slice_times(&self, start: u32, count: u32) -> Float64Array {
-        let steps = &self.trace.steps;
-        let end = (start + count).min(steps.len() as u32);
-        let mut out = Vec::with_capacity(((end.saturating_sub(start)) * 3) as usize);
-        for s in start..end {
-            let e = steps.event[s as usize] as usize;
-            out.push(self.trace.ts[e]);
-            out.push(self.trace.dur[e]);
-            out.push(steps.wait[s as usize]);
-        }
-        Float64Array::from(&out[..])
-    }
-
-    /// [name_id, kind, event_idx, partner_step] per step; partner 0xFFFFFFFF = none.
-    #[wasm_bindgen(js_name = stepSliceMeta)]
-    pub fn step_slice_meta(&self, start: u32, count: u32) -> Uint32Array {
-        let steps = &self.trace.steps;
-        let end = (start + count).min(steps.len() as u32);
-        let mut out = Vec::with_capacity(((end.saturating_sub(start)) * 4) as usize);
-        for s in start..end {
-            let e = steps.event[s as usize];
-            out.push(self.trace.name_id[e as usize]);
-            out.push(steps.kind[s as usize] as u32);
-            out.push(e);
-            out.push(steps.partner[s as usize]);
-        }
-        Uint32Array::from(&out[..])
     }
 
     // ---- display rows (sorting / grouping / sections) ----
@@ -243,6 +157,20 @@ impl TraceHandle {
         self.row_of_step(p)
     }
 
+    /// Align this trace's steps with another trace's by name (A/B diff).
+    /// Returns b_of_a: for each of self's steps, the matched step index in
+    /// `other`, or -1. Compute the reverse map on the JS side if needed.
+    #[wasm_bindgen(js_name = alignWith)]
+    pub fn align_with(&self, other: &TraceHandle) -> Int32Array {
+        let al = kork_core::align::align_steps(&self.trace, &other.trace);
+        let mapped: Vec<i32> = al
+            .b_of_a
+            .iter()
+            .map(|&b| if b == u32::MAX { -1 } else { b as i32 })
+            .collect();
+        Int32Array::from(&mapped[..])
+    }
+
     /// Synthesized Perfetto protobuf trace (.pftrace bytes) built from the
     /// kork model — for handing to ui.perfetto.dev as an alternative UI.
     #[wasm_bindgen(js_name = toPerfetto)]
@@ -256,91 +184,30 @@ impl TraceHandle {
         Float64Array::from(&query::step_duration_stats(&self.trace)[..])
     }
 
-    /// Step indices whose name contains the needle, in execution order.
-    #[wasm_bindgen(js_name = searchSteps)]
-    pub fn search_steps(&self, needle: &str) -> Uint32Array {
-        Uint32Array::from(&query::search_steps(&self.trace, needle)[..])
-    }
-
-    /// Event index at (lane, t, depth), or -1.
-    #[wasm_bindgen(js_name = hitTest)]
-    pub fn hit_test(&self, lane: u32, t: f64, depth: u32) -> i32 {
-        if depth > u16::MAX as u32 {
-            return -1;
-        }
-        query::hit_test(&self.trace, lane, t, depth as u16)
-            .map(|i| i as i32)
-            .unwrap_or(-1)
-    }
-
     /// All 29 columns of the event as a JSON object string.
     #[wasm_bindgen(js_name = eventDetailsJson)]
     pub fn event_details_json(&self, event: u32) -> String {
         query::event_details(&self.trace, event).to_string()
     }
 
-    /// Event indices whose name contains the needle, sorted by ts.
-    pub fn search(&self, needle: &str) -> Uint32Array {
-        Uint32Array::from(&query::search(&self.trace, needle)[..])
+    /// Per-name aggregate over steps as JSON:
+    /// [{name, count, total, mean, p95, wait}] sorted by total desc.
+    #[wasm_bindgen(js_name = aggregateJson)]
+    pub fn aggregate_json(&self) -> String {
+        query::aggregate_steps(&self.trace).to_string()
     }
 
-    /// [ts, dur, lane, depth] for one event (jump-to / selection geometry).
-    #[wasm_bindgen(js_name = eventSummary)]
-    pub fn event_summary(&self, event: u32) -> Float64Array {
-        let i = event as usize;
-        Float64Array::from(
-            &[
-                self.trace.ts[i],
-                self.trace.dur[i],
-                self.trace.lane_id[i] as f64,
-                self.trace.depth[i] as f64,
-            ][..],
+    /// The trace re-encoded as a kork Parquet file (ZSTD) — for saving the
+    /// converted form straight from the browser.
+    #[wasm_bindgen(js_name = toParquet)]
+    pub fn to_parquet(&self) -> Result<Vec<u8>, JsError> {
+        let mut buf = Vec::new();
+        parquet_io::write_parquet(
+            &mut buf,
+            std::slice::from_ref(&self.trace.batch),
+            parquet_io::default_compression(),
         )
-    }
-
-    /// Flows touching this event, packed 8 floats per flow:
-    /// [src_ts, src_dur, src_lane, src_depth, dst_ts, dst_dur, dst_lane, dst_depth].
-    #[wasm_bindgen(js_name = flowsForEvent)]
-    pub fn flows_for_event(&self, event: u32) -> Float64Array {
-        let mut out: Vec<f64> = Vec::new();
-        if let Some(flow_ids) = self.trace.flows_by_event.get(&event) {
-            for &fi in flow_ids {
-                let (src, dst) = self.trace.flows[fi as usize];
-                self.pack_flow(src, dst, &mut out);
-            }
-        }
-        Float64Array::from(&out[..])
-    }
-
-    /// Flows with either endpoint inside [t_min, t_max], same packing as
-    /// flowsForEvent, capped at `cap` flows.
-    #[wasm_bindgen(js_name = visibleFlows)]
-    pub fn visible_flows(&self, t_min: f64, t_max: f64, cap: u32) -> Float64Array {
-        let mut out: Vec<f64> = Vec::new();
-        let inside = |i: u32| {
-            let (ts, dur) = (self.trace.ts[i as usize], self.trace.dur[i as usize]);
-            ts <= t_max && ts + dur >= t_min
-        };
-        for &(src, dst) in &self.trace.flows {
-            if out.len() as u32 >= cap * 8 {
-                break;
-            }
-            if inside(src) || inside(dst) {
-                self.pack_flow(src, dst, &mut out);
-            }
-        }
-        Float64Array::from(&out[..])
-    }
-}
-
-impl TraceHandle {
-    fn pack_flow(&self, src: u32, dst: u32, out: &mut Vec<f64>) {
-        for &e in &[src, dst] {
-            let i = e as usize;
-            out.push(self.trace.ts[i]);
-            out.push(self.trace.dur[i]);
-            out.push(self.trace.lane_id[i] as f64);
-            out.push(self.trace.depth[i] as f64);
-        }
+        .map_err(err)?;
+        Ok(buf)
     }
 }

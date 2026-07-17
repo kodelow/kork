@@ -1,3 +1,4 @@
+pub mod align;
 pub mod kineto;
 pub mod model;
 pub mod parquet_io;

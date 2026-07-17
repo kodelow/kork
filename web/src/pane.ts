@@ -11,6 +11,8 @@ export interface PaneCallbacks {
   onFocus(pane: TracePane): void;
   /** rowH/capUs changed via gestures in this pane — propagate to siblings. */
   onSharedChange(pane: TracePane): void;
+  /** User scrolled this pane (for aligned A/B scroll sync). */
+  onScroll(pane: TracePane): void;
   invalidateAll(): void;
 }
 
@@ -23,6 +25,12 @@ export class TracePane {
   partnerRow = -1;
   searchRows: Uint32Array<ArrayBufferLike> = new Uint32Array(0);
   searchSet = new Set<number>();
+  /** A/B diff state: per-row 0 = n/a, 1 = matched, 2 = only in this pane. */
+  alignStatus: Uint8Array | null = null;
+  /** Diff accent for this pane's unmatched rows. */
+  accent = '#ff6b6b';
+  /** Extra tooltip line for aligned mode ("vs B: …"). */
+  deltaFor: ((row: number) => string | null) | null = null;
 
   private glCanvas: HTMLCanvasElement;
   private overlayCanvas: HTMLCanvasElement;
@@ -49,6 +57,7 @@ export class TracePane {
     attachInteraction(this.overlayCanvas, this.vp, {
       onViewChange: () => {
         cb.onFocus(this);
+        cb.onScroll(this);
         cb.invalidateAll();
       },
       onSharedChange: () => {
@@ -159,6 +168,8 @@ export class TracePane {
     if (count > 1) parts.push(`×${count}`);
     parts.push(formatUs(dur));
     if (wait > 0.05) parts.push(`+${formatUs(wait)} wait`);
+    const delta = this.deltaFor?.(this.hovered);
+    if (delta) parts.push(delta);
     meta.textContent = parts.join(' · ');
     this.tooltip.append(name, meta);
     this.tooltip.hidden = false;
@@ -177,12 +188,15 @@ export class TracePane {
   render(): void {
     const model = this.model;
     if (!model) {
-      this.overlay.draw(null, this.vp, null, -1, -1, -1, new Uint32Array(0));
+      this.overlay.draw(null, this.vp, null, -1, -1, -1, new Uint32Array(0), null, this.accent);
       return;
     }
     const slice = model.slice(this.vp.firstRow(), this.vp.visibleRowCount());
     const frame = buildFrameRows(this.vp, slice, this.selected, this.hovered, this.searchSet);
     this.renderer.draw(frame.data, frame.count, this.vp.width, this.vp.height);
-    this.overlay.draw(model, this.vp, frame, this.selected, this.hovered, this.partnerRow, this.searchRows);
+    this.overlay.draw(
+      model, this.vp, frame, this.selected, this.hovered, this.partnerRow,
+      this.searchRows, this.alignStatus, this.accent,
+    );
   }
 }

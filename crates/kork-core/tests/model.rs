@@ -426,6 +426,69 @@ fn perfetto_output_is_wire_valid_and_balanced() {
 }
 
 #[test]
+fn aggregate_totals_match_step_sums() {
+    let trace = load_eager();
+    let agg = query::aggregate_steps(&trace);
+    let rows = agg.as_array().unwrap();
+    assert!(!rows.is_empty());
+    let total_steps: u64 = rows.iter().map(|r| r["count"].as_u64().unwrap()).sum();
+    assert_eq!(total_steps as usize, trace.steps.len());
+    let agg_total: f64 = rows.iter().map(|r| r["total"].as_f64().unwrap()).sum();
+    let step_total: f64 = trace.steps.event.iter().map(|&e| trace.dur[e as usize]).sum();
+    assert!((agg_total - step_total).abs() < 1e-6);
+    // Sorted by total desc.
+    for pair in rows.windows(2) {
+        assert!(pair[0]["total"].as_f64() >= pair[1]["total"].as_f64());
+    }
+}
+
+#[test]
+fn align_eager_vs_compile_flags_dynamo_overhead() {
+    let a = load_eager();
+    let batch = parse_kineto(&example("sdpa_compile.json"), "sdpa_compile.json").unwrap();
+    let b = Trace::from_batches(vec![batch]).unwrap();
+    let al = kork_core::align::align_steps(&a, &b);
+
+    fn name(t: &Trace, s: usize) -> &str {
+        t.names.get(t.name_id[t.steps.event[s] as usize])
+    }
+    // Matched pairs must have equal names, and the mapping must be symmetric.
+    let mut matched = 0;
+    for sa in 0..a.steps.len() {
+        let sb = al.b_of_a[sa];
+        if sb != u32::MAX {
+            matched += 1;
+            assert_eq!(name(&a, sa), name(&b, sb as usize));
+            assert_eq!(al.a_of_b[sb as usize], sa as u32);
+        }
+    }
+    // These are similar traces: most of the eager steps should match.
+    assert!(
+        matched * 2 > a.steps.len(),
+        "only {matched}/{} steps matched",
+        a.steps.len()
+    );
+    // torch.compile-only machinery must come out unmatched on the B side.
+    let mut dynamo_unmatched = 0;
+    for sb in 0..b.steps.len() {
+        if name(&b, sb).contains("TorchDynamo") {
+            assert_eq!(al.a_of_b[sb], u32::MAX, "TorchDynamo step matched into eager trace");
+            dynamo_unmatched += 1;
+        }
+    }
+    assert!(dynamo_unmatched > 0, "expected TorchDynamo steps in the compile trace");
+    // Matching order is monotonic (it's an alignment, not a bag match).
+    let mut last = -1i64;
+    for sa in 0..a.steps.len() {
+        let sb = al.b_of_a[sa];
+        if sb != u32::MAX {
+            assert!((sb as i64) > last);
+            last = sb as i64;
+        }
+    }
+}
+
+#[test]
 fn legacy_zstd_parquet_loads() {
     let batches = parquet_io::read_parquet(bytes::Bytes::from(example("traces.parquet"))).unwrap();
     let trace = Trace::from_batches(batches).unwrap();

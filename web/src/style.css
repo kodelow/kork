@@ -69,6 +69,11 @@ body,
   cursor: default;
 }
 
+#topbar button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 #cap-control,
 #sort-control,
 #group-control {
@@ -279,6 +284,26 @@ body,
 #details-body td.v {
   font-family: ui-monospace, monospace;
   word-break: break-all;
+}
+
+.stats-table td.name {
+  max-width: 18ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stats-table td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stats-row {
+  cursor: pointer;
+}
+
+.stats-row:hover td {
+  background: #262b34;
 }
 
 #toast {

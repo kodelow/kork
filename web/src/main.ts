@@ -5,6 +5,7 @@ import { TracePane } from './pane';
 import { formatUs } from './renderer/overlay';
 import { DetailsPanel } from './panels/details';
 import { SearchPanel } from './panels/search';
+import { StatsPanel } from './panels/stats';
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -39,11 +40,17 @@ class App {
   private focused: TracePane;
   private dirty = true;
 
+  private alignOn = false;
+  /** rowA -> rowB and rowB -> rowA under the aligned (sequence, ungrouped) view. */
+  private rowMaps: [Int32Array, Int32Array] | null = null;
+
   private details = new DetailsPanel(() => {
     this.focused.selected = -1;
     this.focused.partnerRow = -1;
     this.invalidate();
   });
+
+  private stats = new StatsPanel((name) => this.search.set(name));
 
   private search = new SearchPanel(
     (needle) => {
@@ -65,6 +72,7 @@ class App {
       onSelect: (pane: TracePane, eventIdx: number) => this.showDetails(pane, eventIdx),
       onFocus: (pane: TracePane) => this.setFocus(pane),
       onSharedChange: (pane: TracePane) => this.propagateShared(pane),
+      onScroll: (pane: TracePane) => this.syncScroll(pane),
       invalidateAll: () => this.invalidate(),
     };
     this.panes = [new TracePane($('pane-a') as HTMLElement, callbacks)];
@@ -72,6 +80,8 @@ class App {
     this.attachDrop();
     this.attachControls();
     this.attachPerfetto();
+    this.attachAlign();
+    this.attachStatsAndExport();
     requestAnimationFrame(() => this.frame());
 
     (window as any).__kork = {
@@ -165,6 +175,7 @@ class App {
           onSelect: (pane, eventIdx) => this.showDetails(pane, eventIdx),
           onFocus: (pane) => this.setFocus(pane),
           onSharedChange: (pane) => this.propagateShared(pane),
+          onScroll: (pane) => this.syncScroll(pane),
           invalidateAll: () => this.invalidate(),
         }),
       );
@@ -174,6 +185,7 @@ class App {
   }
 
   private attachTrace(model: RowModel, target?: TracePane): void {
+    if (this.alignOn) this.disableAlign();
     const pane = target ?? (this.panes[0].model === null ? this.panes[0] : this.ensurePaneB());
     // Apply current view settings before first render.
     model.setView(Number(this.sortSelect.value), this.groupCheck.checked);
@@ -191,6 +203,10 @@ class App {
     this.syncCapInput();
     for (const el of [this.capInput, this.sortSelect, this.groupCheck]) el.disabled = false;
     ($('perfetto-btn') as HTMLButtonElement).disabled = false;
+    ($('stats-btn') as HTMLButtonElement).disabled = false;
+    ($('parquet-btn') as HTMLButtonElement).disabled = false;
+    ($('align-btn') as HTMLButtonElement).disabled =
+      !(this.panes.length === 2 && this.panes.every((p) => p.model !== null));
     this.setFocus(pane);
     this.search.enable();
     pane.refreshSearch('');
@@ -199,6 +215,139 @@ class App {
   }
 
   // ---- controls ----
+
+  private attachStatsAndExport(): void {
+    ($('stats-btn') as HTMLButtonElement).onclick = () => {
+      const model = this.focused.model ?? this.panes[0].model;
+      if (!model) return;
+      this.stats.show(JSON.parse(model.handle.aggregateJson()), model.sourceName);
+    };
+    ($('parquet-btn') as HTMLButtonElement).onclick = () => {
+      const model = this.focused.model ?? this.panes[0].model;
+      if (!model) return;
+      try {
+        const bytes = new Uint8Array(model.handle.toParquet());
+        const url = URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/octet-stream' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = model.sourceName.replace(/\.\w+$/, '') + '.parquet';
+        a.click();
+        URL.revokeObjectURL(url);
+      } catch (e) {
+        toast(`Parquet export failed: ${e instanceof Error ? e.message : e}`);
+      }
+    };
+  }
+
+  // ---- A/B alignment ----
+
+  private attachAlign(): void {
+    ($('align-btn') as HTMLButtonElement).onclick = () => this.toggleAlign();
+  }
+
+  private toggleAlign(): void {
+    const btn = $('align-btn') as HTMLButtonElement;
+    if (this.alignOn) {
+      this.disableAlign();
+      return;
+    }
+    if (this.panes.length < 2 || !this.panes[0].model || !this.panes[1].model) return;
+    // Alignment is defined over the sequence-ordered, ungrouped view.
+    this.sortSelect.value = '0';
+    this.groupCheck.checked = false;
+    for (const p of this.panes) p.applyView(0, false, this.search.needle());
+    this.sortSelect.disabled = this.groupCheck.disabled = true;
+    this.computeAlignment();
+    this.alignOn = true;
+    btn.classList.add('active');
+    this.syncScroll(this.panes[0]);
+    this.invalidate();
+  }
+
+  private disableAlign(): void {
+    this.alignOn = false;
+    this.rowMaps = null;
+    ($('align-btn') as HTMLButtonElement).classList.remove('active');
+    this.sortSelect.disabled = this.groupCheck.disabled = this.panes[0].model === null;
+    for (const p of this.panes) {
+      p.alignStatus = null;
+      p.deltaFor = null;
+    }
+    this.invalidate();
+  }
+
+  private computeAlignment(): void {
+    const [A, B] = this.panes;
+    const ha = A.model!.handle;
+    const hb = B.model!.handle;
+    const bOfA = ha.alignWith(hb);
+    const mapA = new Int32Array(A.model!.rowCount).fill(-1);
+    const mapB = new Int32Array(B.model!.rowCount).fill(-1);
+    const stA = new Uint8Array(A.model!.rowCount);
+    const stB = new Uint8Array(B.model!.rowCount);
+
+    const nsA = ha.stepCount();
+    for (let s = 0; s < nsA; s++) {
+      const rA = ha.rowOfStep(s);
+      if (rA < 0) continue;
+      const sb = bOfA[s];
+      if (sb >= 0) {
+        const rB = hb.rowOfStep(sb);
+        stA[rA] = 1;
+        stB[rB] = 1;
+        if (mapA[rA] < 0) mapA[rA] = rB;
+        if (mapB[rB] < 0) mapB[rB] = rA;
+      } else if (stA[rA] === 0) {
+        stA[rA] = 2;
+      }
+    }
+    // B steps never touched by a match are B-only.
+    const nsB = hb.stepCount();
+    for (let s = 0; s < nsB; s++) {
+      const rB = hb.rowOfStep(s);
+      if (rB >= 0 && stB[rB] === 0) stB[rB] = 2;
+    }
+
+    this.rowMaps = [mapA, mapB];
+    A.alignStatus = stA;
+    B.alignStatus = stB;
+    A.accent = '#ff6b6b'; // steps only in A read as "removed in B"
+    B.accent = '#5fd08a'; // steps only in B read as "added"
+    A.deltaFor = (row) => this.alignDelta(0, row);
+    B.deltaFor = (row) => this.alignDelta(1, row);
+  }
+
+  private alignDelta(side: 0 | 1, row: number): string | null {
+    if (!this.rowMaps) return null;
+    const map = this.rowMaps[side];
+    const otherPane = this.panes[1 - side];
+    if (row < 0 || row >= map.length || map[row] < 0 || !otherPane.model) return null;
+    const mine = this.panes[side].model!.slice(row, 1).times[0];
+    const theirs = otherPane.model.slice(map[row], 1).times[0];
+    const label = side === 0 ? 'B' : 'A';
+    if (mine <= 0) return `${label}: ${formatUs(theirs)}`;
+    const pct = ((theirs - mine) / mine) * 100;
+    const sign = pct >= 0 ? '+' : '';
+    return `${label}: ${formatUs(theirs)} (${sign}${pct.toFixed(0)}%)`;
+  }
+
+  /** Keep the other pane's viewport anchored to the matched row. */
+  private syncScroll(source: TracePane): void {
+    if (!this.alignOn || !this.rowMaps || this.panes.length < 2) return;
+    const side = source === this.panes[0] ? 0 : 1;
+    const map = this.rowMaps[side];
+    const target = this.panes[1 - side];
+    const center = Math.round(source.vp.scrollRows + source.vp.rowAreaH() / source.vp.rowH / 2);
+    for (let d = 0; d < 800; d++) {
+      for (const r of d === 0 ? [center] : [center - d, center + d]) {
+        if (r >= 0 && r < map.length && map[r] >= 0) {
+          target.vp.scrollRows = map[r] - (r - source.vp.scrollRows);
+          target.vp.clamp();
+          return;
+        }
+      }
+    }
+  }
 
   private attachPerfetto(): void {
     const btn = $('perfetto-btn') as HTMLButtonElement;

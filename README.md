@@ -30,6 +30,10 @@ The view is shaped by three toolbar controls:
 
 **A/B comparison**: drop a second trace (or `?trace=a.json&b=b.json`) to get two panes side by side sharing the same cap, sort, grouping, and row height — bars are directly comparable across panes. Scroll is independent; search highlights hits in both panes and navigates within the focused one.
 
+**⇄ align** turns A/B into a real diff: step sequences are aligned by name (patience diff in the wasm core), scrolling either pane keeps matched steps level, rows that exist only in A get a red edge, only in B a green edge, and hovering a matched row shows the other trace's duration with the % delta — eager-vs-compile reads like a code review.
+
+Also in the toolbar: **Σ stats** (per-name aggregate — count, total, mean, p95, total wait — click a row to search it) and **⬇ parquet** (download the focused trace as kork Parquet straight from the browser: ~30× smaller than the JSON and the fastest thing to reload).
+
 ## Perfetto as an alternative frontend
 
 kork can act as the backend for [Perfetto UI](https://ui.perfetto.dev): `kork-core` synthesizes a Perfetto protobuf trace directly from its model (a hand-rolled TrackEvent encoder — no protobuf dependency, wasm-safe), so Perfetto renders exactly what kork parsed. This works for kork Parquet files Perfetto can't read, and includes kork's derived analysis as extra tracks: each GPU stream gets a **`… · queue (kork)`** track whose slices span launch→start (the CUPTI-correlation queue delay), and launch↔kernel pairs are linked as Perfetto flows.

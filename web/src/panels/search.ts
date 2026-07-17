@@ -33,6 +33,12 @@ export class SearchPanel {
     return this.input.value.trim();
   }
 
+  /** Programmatically set the query (e.g. from the stats panel) and run it. */
+  set(needle: string): void {
+    this.input.value = needle;
+    this.refresh();
+  }
+
   reset(): void {
     this.hits = new Uint32Array(0);
     this.cursor = -1;

@@ -17,9 +17,12 @@
           </select>
         </label>
         <label id="group-control"><input type="checkbox" id="group-check" disabled /> group repeats</label>
+        <button id="align-btn" title="Align A/B step sequences and highlight differences" disabled>⇄ align</button>
         <label id="cap-control" title="X-axis cap: bars longer than this get a break mark">
           x-cap <input id="cap-input" type="text" disabled />
         </label>
+        <button id="stats-btn" title="Per-name aggregate of the focused trace" disabled>Σ stats</button>
+        <button id="parquet-btn" title="Download the focused trace as kork Parquet" disabled>⬇ parquet</button>
         <button id="perfetto-btn" title="Open the focused trace in Perfetto UI (kork-synthesized)" disabled>⧉ perfetto</button>
         <span id="search-box">
           <input id="search-input" type="search" placeholder="search names…" disabled />
