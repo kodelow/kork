@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>kork — trace viewer</title>
+  </head>
+  <body>
+    <div id="app">
+      <header id="topbar">
+        <span id="brand">kork</span>
+        <label id="sort-control">
+          sort <select id="sort-select" disabled>
+            <option value="0">sequence</option>
+            <option value="1">duration</option>
+            <option value="2">wait</option>
+          </select>
+        </label>
+        <label id="group-control"><input type="checkbox" id="group-check" disabled /> group repeats</label>
+        <label id="cap-control" title="X-axis cap: bars longer than this get a break mark">
+          x-cap <input id="cap-input" type="text" disabled />
+        </label>
+        <button id="perfetto-btn" title="Open the focused trace in Perfetto UI (kork-synthesized)" disabled>⧉ perfetto</button>
+        <span id="search-box">
+          <input id="search-input" type="search" placeholder="search names…" disabled />
+          <span id="search-count"></span>
+          <button id="search-prev" title="Previous hit" disabled>↑</button>
+          <button id="search-next" title="Next hit" disabled>↓</button>
+        </span>
+      </header>
+      <main id="viewer">
+        <div id="panes">
+          <div class="pane" id="pane-a">
+            <canvas class="gl-canvas"></canvas>
+            <canvas class="overlay-canvas"></canvas>
+            <div class="pane-label"></div>
+            <div class="drop-hint">
+              <div>
+                <h1>kork trace viewer</h1>
+                <p>Drop a PyTorch/Kineto <code>.json</code> trace or a kork <code>.parquet</code> file here</p>
+                <p class="dim">one row per execution step · bar = duration (capped, ⌇ marks longer) · trailing grey = wait<br>
+                  wheel = scroll · ctrl+wheel = row density · shift+wheel = x-cap · drop a second file to compare A/B</p>
+              </div>
+            </div>
+            <div class="tooltip" hidden></div>
+          </div>
+          <div class="pane" id="pane-b" hidden>
+            <canvas class="gl-canvas"></canvas>
+            <canvas class="overlay-canvas"></canvas>
+            <div class="pane-label"></div>
+            <div class="drop-hint">
+              <div><p>Drop a second trace here to compare</p></div>
+            </div>
+            <div class="tooltip" hidden></div>
+          </div>
+        </div>
+        <aside id="details-panel" hidden>
+          <div id="details-header">
+            <span id="details-title"></span>
+            <button id="details-close">×</button>
+          </div>
+          <div id="details-body"></div>
+        </aside>
+      </main>
+      <div id="toast" hidden></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
